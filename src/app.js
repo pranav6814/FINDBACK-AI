@@ -19,6 +19,7 @@ const asset = (name, type) => {
 
 const SECURITY_HEADERS = {
   'content-security-policy': "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+  'x-frame-options': 'DENY',
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
@@ -83,6 +84,7 @@ export function createApp({
   adminToken = '',
   rateLimit = 60,
   authRateLimit = 10,
+  aiRateLimit = 20,
   trustProxy = false,
   secureCookies = false,
 }) {
@@ -90,6 +92,7 @@ export function createApp({
   const auth = createAuth({ store, secureCookies });
   const limit = createLimiter(rateLimit);
   const authLimit = createLimiter(authRateLimit);
+  const aiLimit = createLimiter(aiRateLimit);
   const files = new Map([
     ['/', asset('index.html', 'text/html; charset=utf-8')],
     ['/app.js', asset('app.js', 'text/javascript; charset=utf-8')],
@@ -139,7 +142,11 @@ export function createApp({
       return { data: { ok: true }, cookie: out.cookie };
     }],
     ['GET', /^\/api\/items$/, ({ req }) => ({ reports: service.listByOwner(requireUser(req).user.id) })],
-    ['POST', /^\/api\/items$/, ({ req, body }) => service.createReport(body, requireUser(req, true).user.id), 201],
+    ['POST', /^\/api\/items$/, ({ req, body, clientKey }) => {
+      // Stricter limit on report creation (AI vision + matching path).
+      aiLimit(clientKey);
+      return service.createReport(body, requireUser(req, true).user.id);
+    }, 201],
     ['GET', /^\/api\/items\/([\w-]+)$/, ({ id, req }) => service.view(id, requireUser(req).user.id)],
     ['DELETE', /^\/api\/items\/([\w-]+)$/, ({ id, req }) => service.removeReport(id, requireUser(req, true).user.id)],
     ['POST', /^\/api\/items\/([\w-]+)\/claims$/, ({ id, req, body }) => service.claim(id, requireUser(req, true).user.id, body)],
@@ -217,3 +224,4 @@ export default async function handler(req, res) {
   const { default: serve } = await import('./server.js');
   return serve(req, res);
 }
+
