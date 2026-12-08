@@ -20,7 +20,7 @@ const {
 
 if (ADMIN_TOKEN && ADMIN_TOKEN.length < 16) throw new Error('ADMIN_TOKEN must be at least 16 characters.');
 
-createApp({
+const server = createApp({
   store: createStore(DATA_FILE),
   photoStore: createPhotoStore(join(DATA_DIR, 'photos')),
   vision: createVision({ apiKey: GEMINI_API_KEY, model: GEMINI_MODEL || undefined }),
@@ -28,4 +28,11 @@ createApp({
   adminToken: ADMIN_TOKEN,
   trustProxy: TRUST_PROXY === '1',
   secureCookies: NODE_ENV === 'production',
-}).listen(Number(PORT), () => console.log(`FindBack listening on http://localhost:${PORT}`));
+});
+
+if (!process.env.VERCEL) {
+  server.listen(Number(PORT), () => console.log(`FindBack listening on http://localhost:${PORT}`));
+}
+
+export default (req, res) =>
+  typeof server === 'function' ? server(req, res) : server.emit('request', req, res);
