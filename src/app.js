@@ -176,3 +176,10 @@ export function createApp({
 
   return createServer(handle);
 }
+
+
+// Vercel entry point: some deploy setups start from this file, so give it a handler export.
+export default async function handler(req, res) {
+  const { default: serve } = await import('./server.js');
+  return serve(req, res);
+}
