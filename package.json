@@ -1,0 +1,12 @@
+{
+  "name": "findback",
+  "version": "1.0.0",
+  "description": "Agentic campus lost-and-found: matching, ownership verification and safe handover",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test --experimental-test-coverage"
+  }
+}
