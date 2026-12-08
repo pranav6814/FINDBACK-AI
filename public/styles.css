@@ -236,3 +236,8 @@ main > section:not([hidden]) > :nth-child(n+5) { animation-delay: 460ms; }
   body { padding-inline: var(--space-sm); }
   .card, article { padding: var(--space-md); }
 }
+
+@media (forced-colors: active) {
+  :focus-visible { outline: 3px solid Highlight; }
+  button, input, select, textarea, dialog, .card, article { border: 1px solid CanvasText; }
+}

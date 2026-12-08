@@ -1,5 +1,7 @@
-import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { createAuth } from './auth.js';
 import { HttpError } from './errors.js';
 import { CATEGORIES, LOCATIONS } from './locations.js';
@@ -8,14 +10,21 @@ import { createService, sameSecret } from './service.js';
 const MAX_BODY = 3_000_000;
 const WINDOW = 10 * 60_000;
 
-const asset = (name, type) => [type, readFileSync(new URL(`../public/${name}`, import.meta.url))];
+/** Reads a public file once at start-up and prepares a gzip copy and an ETag for cheap repeat visits. */
+const asset = (name, type) => {
+  const body = readFileSync(new URL(`../public/${name}`, import.meta.url));
+  const etag = `"${createHash('sha256').update(body).digest('base64url').slice(0, 22)}"`;
+  return { type, body, gzip: gzipSync(body), etag };
+};
 
 const SECURITY_HEADERS = {
   'content-security-policy': "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'permissions-policy': 'camera=(), microphone=(), geolocation=()',
-  'strict-transport-security': 'max-age=31536000',
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-resource-policy': 'same-origin',
 };
 
 async function readJson(req) {
@@ -85,10 +94,14 @@ export function createApp({
     ['/', asset('index.html', 'text/html; charset=utf-8')],
     ['/app.js', asset('app.js', 'text/javascript; charset=utf-8')],
     ['/styles.css', asset('styles.css', 'text/css; charset=utf-8')],
+    ['/favicon.svg', asset('favicon.svg', 'image/svg+xml')],
   ]);
 
-  const requireAdmin = (token) => {
-    if (!adminToken || !sameSecret(token, adminToken)) throw new HttpError(401, 'Reviewer key required.');
+  const requireAdmin = (token, clientKey) => {
+    if (adminToken && sameSecret(token, adminToken)) return;
+    // Failed attempts share the sign-in limit so the reviewer key cannot be guessed.
+    authLimit(`admin:${clientKey}`);
+    throw new HttpError(401, 'Reviewer key required.');
   };
 
   const requireUser = (req, checkCsrf = false) => {
@@ -131,8 +144,8 @@ export function createApp({
     ['DELETE', /^\/api\/items\/([\w-]+)$/, ({ id, req }) => service.removeReport(id, requireUser(req, true).user.id)],
     ['POST', /^\/api\/items\/([\w-]+)\/claims$/, ({ id, req, body }) => service.claim(id, requireUser(req, true).user.id, body)],
     ['POST', /^\/api\/items\/([\w-]+)\/handover$/, ({ id, req, body }) => service.handover(id, requireUser(req, true).user.id, body)],
-    ['GET', /^\/api\/admin\/reviews$/, ({ token }) => (requireAdmin(token), { reviews: service.reviews() })],
-    ['POST', /^\/api\/admin\/reviews\/([\w-]+)$/, async ({ id, token, body }) => (requireAdmin(token), await service.decide(id, body))],
+    ['GET', /^\/api\/admin\/reviews$/, ({ token, clientKey }) => (requireAdmin(token, clientKey), { reviews: service.reviews() })],
+    ['POST', /^\/api\/admin\/reviews\/([\w-]+)$/, async ({ id, token, body, clientKey }) => (requireAdmin(token, clientKey), await service.decide(id, body))],
   ];
 
   async function handle(req, res) {
@@ -143,10 +156,31 @@ export function createApp({
     const json = (status, value, extraHeaders) =>
       send(status, 'application/json; charset=utf-8', JSON.stringify(value), extraHeaders);
 
+    const sendStatic = (file) => {
+      const headers = {
+        ...SECURITY_HEADERS,
+        'content-type': file.type,
+        'cache-control': 'no-cache',
+        etag: file.etag,
+        vary: 'accept-encoding',
+      };
+      const seen = (req.headers['if-none-match'] ?? '').split(',').map((tag) => tag.trim().replace(/^W\//, ''));
+      if (seen.includes(file.etag)) {
+        res.writeHead(304, headers);
+        return res.end();
+      }
+      if (/\bgzip\b/.test(req.headers['accept-encoding'] ?? '')) {
+        res.writeHead(200, { ...headers, 'content-encoding': 'gzip', 'content-length': file.gzip.length });
+        return res.end(file.gzip);
+      }
+      res.writeHead(200, { ...headers, 'content-length': file.body.length });
+      return res.end(file.body);
+    };
+
     try {
       const path = req.url.split('?')[0];
       const file = req.method === 'GET' && files.get(path);
-      if (file) return send(200, ...file);
+      if (file) return sendStatic(file);
 
       for (const [method, pattern, run, status = 200] of routes) {
         const found = req.method === method && pattern.exec(path);

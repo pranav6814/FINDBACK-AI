@@ -76,13 +76,27 @@ Environment variables (`src/env.js` loads `.env` if present):
 
 ### Tests
 ```bash
-npm test               # runs node --test --experimental-test-coverage
+npm run check          # parses every JS file, flags debugger statements and conflict markers
+npm test               # runs node --test with coverage gates (90% lines/functions, 80% branches)
 ```
 
 Verified locally:
-- **60 / 60** tests pass across `test/agents.test.js`, `test/api.test.js`, `test/gemini.test.js`, and `test/ui.test.js` (with mocked Gemini `fetchImpl` responses and simulated upstream outages).
+- **68 / 68** tests pass across `test/agents.test.js`, `test/api.test.js`, `test/gemini.test.js`, and `test/ui.test.js` (with mocked Gemini `fetchImpl` responses and simulated upstream outages).
 - External Playwright + `@axe-core/playwright` QA suite (`4 / 4` passing) verified login POM, `HttpOnly`/`SameSite=Strict` cookies, 320px–1920px viewports, `<img id="photo-preview">` upload, `<dialog>` focus trap/`Escape` restoration, `prefers-reduced-motion`, and 0 WCAG 2.1 AA violations in light and dark themes.
 - **Not verified:** Live calls to `generativelanguage.googleapis.com` (`GEMINI_API_KEY` was not set) and `Docker` container build/run (`Docker` daemon was not running).
+
+### Performance and hardening details
+- **Static files** are read once at start-up, gzipped once, and served with an `ETag`, so repeat visits get a `304` with no body.
+- **Email lookups** use an index (`Map`), and sign-up re-checks the email after the slow password hash so two simultaneous sign-ups cannot both succeed.
+- **Reviewer key guessing** shares the sign-in rate limit, so wrong keys are cut off with `429`.
+- **Headers:** strict CSP, `nosniff`, `no-referrer`, HSTS with subdomains, and cross-origin opener/resource policies. API responses are `no-store`.
+
+### Continuous integration
+`.github/workflows/ci.yml` runs `npm run check` and `npm test` (with the coverage gates above) on every push and pull request.
+
+### Deployment
+- **Vercel (serverless):** `api/[...slug].js` exports the request handler, and `server.listen()` only runs outside Vercel. Set `GEMINI_API_KEY`, `ADMIN_TOKEN` and `DATA_DIR` in the project settings. Disk on Vercel is temporary, so reports may reset between cold starts.
+- **Docker / any Node host:** the `Dockerfile` runs `node src/server.js` as a non-root user with a health check on `/api/health`.
 
 ## Assumptions made
 

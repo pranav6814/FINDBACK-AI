@@ -66,6 +66,8 @@ function validatePassword(value) {
  */
 export function createAuth({ store, secureCookies = false }) {
   const { users, sessions } = store;
+  // Email lookups stay O(1) however many accounts exist.
+  const byEmail = new Map([...users.values()].map((user) => [user.email, user]));
 
   const cookieHeader = (sid, maxAgeSeconds) => {
     const parts = [
@@ -105,31 +107,28 @@ export function createAuth({ store, secureCookies = false }) {
       const name = text(body?.name, 'Name', 80);
       const email = normaliseEmail(body?.email);
       const password = validatePassword(body?.password);
-      for (const existing of users.values()) {
-        if (existing.email === email) throw new HttpError(409, 'An account with that email already exists.');
-      }
+      const taken = () => new HttpError(409, 'An account with that email already exists.');
+      if (byEmail.has(email)) throw taken();
+      const passwordHash = await hashPassword(password);
+      // Check again after the slow hash: two simultaneous sign-ups must not both succeed.
+      if (byEmail.has(email)) throw taken();
       const user = {
         id: randomUUID(),
         name,
         email,
-        passwordHash: await hashPassword(password),
+        passwordHash,
         claimFailures: 0,
         createdAt: Date.now(),
       };
       users.set(user.id, user);
+      byEmail.set(email, user);
       return startSession(user);
     },
 
     async login(body) {
       const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
       const password = typeof body?.password === 'string' ? body.password : '';
-      let found = null;
-      for (const user of users.values()) {
-        if (user.email === email) {
-          found = user;
-          break;
-        }
-      }
+      const found = byEmail.get(email) ?? null;
       const ok = await verifyPassword(password, found?.passwordHash);
       if (!found || !ok) throw new HttpError(401, 'Invalid email or password.');
       return startSession(found);

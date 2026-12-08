@@ -56,3 +56,13 @@ test('UI CSS supports mobile-first layout, light/dark themes, 44px targets, focu
   assert.match(css, /scroll-behavior:\s*smooth/);
   assert.match(css, /prefers-reduced-motion:\s*reduce/);
 });
+
+test('page head has an icon and theme colour, and tells people without JavaScript what to do', () => {
+  assert.match(html, /<link[^>]+rel="icon"[^>]+href="\/favicon\.svg"/);
+  assert.match(html, /<meta[^>]+name="theme-color"/);
+  assert.match(html, /<noscript>[\s\S]*JavaScript[\s\S]*<\/noscript>/);
+});
+
+test('UI CSS keeps focus and borders visible in forced-colors (high contrast) mode', () => {
+  assert.match(css, /forced-colors:\s*active/);
+});

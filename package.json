@@ -4,9 +4,11 @@
   "description": "Agentic campus lost-and-found: matching, ownership verification and safe handover",
   "type": "module",
   "private": true,
+  "repository": { "type": "git", "url": "https://github.com/pranav6814/FINDBACK-AI.git" },
   "engines": { "node": ">=22" },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test --experimental-test-coverage"
+    "check": "node scripts/check.mjs",
+    "test": "node --test --experimental-test-coverage --test-coverage-lines=90 --test-coverage-functions=90 --test-coverage-branches=80"
   }
 }

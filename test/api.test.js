@@ -613,3 +613,72 @@ test('app & service handle edge errors cleanly: JSON array, Origin mismatch on P
     }
   }
 });
+
+test('static files are cached with an ETag, answer 304 and are gzipped when the browser accepts it', async (t) => {
+  const env = await start(t);
+  const first = await fetch(`${env.base}/app.js`, { headers: { 'accept-encoding': 'identity' } });
+  const etag = first.headers.get('etag');
+  assert.equal(first.status, 200);
+  assert.match(etag, /^"[\w-]{22}"$/);
+  assert.equal(first.headers.get('cache-control'), 'no-cache');
+  assert.equal(first.headers.get('content-encoding'), null);
+
+  const again = await fetch(`${env.base}/app.js`, { headers: { 'if-none-match': etag } });
+  assert.equal(again.status, 304);
+  assert.equal(await again.text(), '');
+  assert.equal(again.headers.get('x-content-type-options'), 'nosniff');
+
+  const weak = await fetch(`${env.base}/app.js`, { headers: { 'if-none-match': `W/${etag}` } });
+  assert.equal(weak.status, 304);
+
+  const zipped = await fetch(`${env.base}/styles.css`, { headers: { 'accept-encoding': 'gzip' } });
+  assert.equal(zipped.status, 200);
+  assert.equal(zipped.headers.get('content-encoding'), 'gzip');
+  assert.equal(zipped.headers.get('vary'), 'accept-encoding');
+  assert.match(await zipped.text(), /:focus-visible/);
+});
+
+test('API responses are never cached and pages carry the cross-origin isolation headers', async (t) => {
+  const env = await start(t);
+  const health = await env.rawApi('/api/health');
+  assert.equal(health.headers.get('cache-control'), 'no-store');
+  const page = await env.rawApi('/');
+  assert.equal(page.headers.get('cross-origin-opener-policy'), 'same-origin');
+  assert.equal(page.headers.get('cross-origin-resource-policy'), 'same-origin');
+  assert.match(page.headers.get('strict-transport-security'), /includeSubDomains/);
+});
+
+test('the favicon is served so browsers do not log a 404', async (t) => {
+  const env = await start(t);
+  const icon = await env.rawApi('/favicon.svg');
+  assert.equal(icon.status, 200);
+  assert.match(icon.headers.get('content-type'), /image\/svg\+xml/);
+  assert.match(icon.text, /<svg/);
+});
+
+test('guessing the reviewer key is rate limited, but the right key still works afterwards for a different client', async (t) => {
+  const env = await start(t, { authRateLimit: 3 });
+  const codes = [];
+  for (let i = 0; i < 5; i += 1) codes.push((await env.rawApi('/api/admin/reviews', { token: `wrong-key-${i}` })).status);
+  assert.deepEqual(codes, [401, 401, 401, 429, 429]);
+  // A correct key from an address that has not failed is unaffected.
+  const other = await start(t, { authRateLimit: 3 });
+  assert.equal((await other.rawApi('/api/admin/reviews', { token: ADMIN })).status, 200);
+});
+
+test('two simultaneous sign-ups with the same email create only one account', async (t) => {
+  const env = await start(t);
+  const body = { name: 'Twin', email: 'twin@campus.edu', password: 'strong-password-123' };
+  const results = await Promise.all([env.registerUser(body), env.registerUser(body)]);
+  assert.deepEqual(results.map((r) => r.res.status).sort(), [201, 409]);
+  assert.equal([...env.store.users.values()].filter((u) => u.email === 'twin@campus.edu').length, 1);
+});
+
+test('email lookups find accounts that already exist in a restored store', async (t) => {
+  const first = await start(t);
+  const { creds } = await first.registerUser({ email: 'saved@campus.edu' });
+  const second = await start(t, { store: first.store });
+  const login = await second.rawApi('/api/auth/login', { body: { email: ' Saved@Campus.edu ', password: creds.password } });
+  assert.equal(login.status, 200);
+  assert.equal((await second.rawApi('/api/auth/register', { body: { ...creds } })).status, 409);
+});
