@@ -80,7 +80,7 @@ npm test               # runs node --test --experimental-test-coverage
 ```
 
 Verified locally:
-- **58 / 58** tests pass across `test/agents.test.js`, `test/api.test.js`, `test/gemini.test.js`, and `test/ui.test.js` (with mocked Gemini `fetchImpl` responses and simulated upstream outages).
+- **60 / 60** tests pass across `test/agents.test.js`, `test/api.test.js`, `test/gemini.test.js`, and `test/ui.test.js` (with mocked Gemini `fetchImpl` responses and simulated upstream outages).
 - External Playwright + `@axe-core/playwright` QA suite (`4 / 4` passing) verified login POM, `HttpOnly`/`SameSite=Strict` cookies, 320px–1920px viewports, `<img id="photo-preview">` upload, `<dialog>` focus trap/`Escape` restoration, `prefers-reduced-motion`, and 0 WCAG 2.1 AA violations in light and dark themes.
 - **Not verified:** Live calls to `generativelanguage.googleapis.com` (`GEMINI_API_KEY` was not set) and `Docker` container build/run (`Docker` daemon was not running).
 
