@@ -200,7 +200,10 @@ test('pages are served with security headers and no path traversal', async (t) =
   const page = await env.rawApi('/');
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /default-src 'self'/);
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.equal(page.headers.get('x-frame-options'), 'DENY');
   assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
   assert.equal((await env.rawApi('/..%2fpackage.json')).status, 404);
 });
 
@@ -682,3 +685,4 @@ test('email lookups find accounts that already exist in a restored store', async
   assert.equal(login.status, 200);
   assert.equal((await second.rawApi('/api/auth/register', { body: { ...creds } })).status, 409);
 });
+
