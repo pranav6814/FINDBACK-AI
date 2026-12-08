@@ -61,9 +61,8 @@ export function scoreMatch(lost, found, visualMatch = null) {
 
   if (visualMatch && typeof visualMatch.score === 'number') {
     const score = VISUAL_WEIGHT * visualMatch.score + (1 - VISUAL_WEIGHT) * metaScore;
-    for (const reason of visualMatch.reasons ?? []) {
-      if (!reasons.includes(reason)) reasons.push(reason);
-    }
+    // Never surface model-written text to claimants: it could leak hidden details from the finder's photo.
+    reasons.push(visualMatch.score >= 0.7 ? 'AI photo comparison looks similar' : 'AI photo comparison checked');
     return { score: Math.round(score * 100) / 100, reasons, matchSource: 'ai' };
   }
 

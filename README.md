@@ -1,83 +1,93 @@
 # FindBack: the Lost & Found Detective
 
-An agentic lost-and-found platform for campuses (Prompt Wars, PS 01). It connects lost reports with found
-submissions using AI visual photo matching, descriptions, timestamps, and campus locations; verifies
-ownership deterministically; notifies users; and coordinates safe recovery.
+An agentic campus lost-and-found web application built with Node.js 22+ plain ES modules and zero external npm dependencies.
 
-## How it meets the problem statement
+## Chosen vertical
 
-| Requirement | How |
-|---|---|
-| Analyse images, descriptions, timestamps, locations | Intake, PhotoStore, Gemini Visual Matcher (`gemini-flash-latest`), and Matching agent |
-| Identify potential matches autonomously | Category/time filtering + top-5 visual pair comparison with cached pair scores |
-| Verify ownership through relevant questions | Rule-based Verification agent with salted HMAC-SHA256 hashes (plural & number-word tolerant) |
-| Notify users | Dashboard summary & filters, notifications, native `<dialog>` match alerts, and visibility-aware 5s polling |
-| Facilitate recovery | One-time 6-digit handover code, 5-stage progress stepper, and human help desk escalation |
+- **Problem Statement:** PS 01 — *The Lost & Found Detective* (**Campus Life** | Automation | Image Intelligence | Multi-Agent Collaboration).
+- **Who the assistant serves:**
+  - **Student owner:** Reports a lost belonging, receives automated match notifications with privacy-safe explanations, answers ownership verification challenges, and gets a one-time 6-digit handover code once verified.
+  - **Finder:** Reports a found belonging (optionally with an EXIF-stripped photo and 1–3 secret ownership questions) and confirms physical handover using the owner's 6-digit code.
+  - **Help desk staff:** Reviews claims escalated after repeated failed verification or handover-code attempts (authenticated by `ADMIN_TOKEN`) and approves, reassigns, or rejects them.
 
-## Agents
+## Approach and logic
 
-```
+The coordinator (`src/service.js`) orchestrates four specialised agents over an indexed store (`O(k)` lookup by `${type}:${category}` bucket) so each stage stays isolated and auditable:
+
+```text
 report -> Intake -> Matching (Top-5 Gemini Visual / Colour Fallback) -> Verification -> Recovery
                                                                              |
-                                                                             +-> help desk (3 item or 5 user failures)
+                                                                             +-> Help desk review
 ```
 
-- **Intake** (`src/agents/intake.js`): extracts text attributes and, when `GEMINI_API_KEY` is set, photo attributes.
-- **Visual & Attribute Matching** (`src/agents/matching.js`, `src/gemini.js`, `src/photoStore.js`): validates and stores photos server-side outside `public/` under git-ignored `DATA_DIR/photos/`, pre-filters candidates by category and time, and compares at most the top 5 photo pairs via Gemini (`gemini-flash-latest`, strict JSON schema `{ score, reasons }`, text in images treated strictly as data). When both photos exist, visual similarity carries 70% of the score weight; pair scores are cached so `GET` page views never call the API. Falls back cleanly to 64-bin colour signature + text/location/time matching when Gemini is unavailable or unconfigured.
-- **Verification** (`src/agents/verification.js`, `src/text.js`): deterministic HMAC-SHA256 verification forgiving simple plurals (`keys`/`key`) and number words (`3`/`three`), while blocking answer-stuffing and prompt injection.
-- **Coordinator / Recovery** (`src/service.js`): owns account-scoped life cycles, `O(k)` category/type bucket indexing, notifications, agent timelines, and 6-digit handover verification.
+1. **Intake agent (`src/agents/intake.js`):**
+   - Tokenises `title` and `description` (`src/text.js`: NFKC lower-casing, Unicode word extraction, stop-word removal).
+   - When `GEMINI_API_KEY` is configured and an image is supplied, calls Gemini (`createVision` in `src/gemini.js`, default model `gemini-flash-latest`) to extract up to 20 lowercase attribute words (`<= 40` chars each). If Gemini fails or is absent, intake proceeds with text attributes alone.
+   - Removes all words from the finder's secret answers (`tokenise` + `answerTokens`) from searchable `tokens` so guesses never influence match scores.
 
-## Accounts & Security
+2. **Matching agent (`src/agents/matching.js` & `src/gemini.js`):**
+   - **Hard pre-filters:** Rejects any pair with `lost.category !== found.category`, same-owner pairs (`lost.ownerId === found.ownerId`), blocked pairs, or time differences outside `-2 hours` (`CLOCK_SLACK`) to `+30 days` (`MAX_AGE`).
+   - **Baseline / fallback scoring (`WEIGHTS`):** Computes normalised signals for:
+     - **Text similarity (`0.45`):** Dice coefficient on de-duplicated tokens.
+     - **Location proximity (`0.20`):** Linear decay `max(0, 1 - metres / 600)` across Euclidean campus zone coordinates (`src/locations.js`).
+     - **Time proximity (`0.15`):** Linear decay `max(0, 1 - max(0, delay) / 14 days)`.
+     - **Photo colour similarity (`0.20`, when both `imageSignature` arrays exist):** Histogram intersection across 64 RGB bins.
+     - Weights are normalised over the signals present (`0.80` total when no colour signature is present).
+   - **AI visual pair comparison (`createPairMatcher`, optional `GEMINI_API_KEY`):**
+     - Pre-ranks eligible candidates with server-side photos (`src/photoStore.js`) and sends **at most the top 5** pairs to Gemini `generateContent` (`gemini-flash-latest`, strict JSON schema `{ score, reasons }`, text in images treated strictly as data).
+     - When both photos exist and Gemini succeeds, visual score carries **`0.70` (`VISUAL_WEIGHT`)** and metadata/text/location/time carries **`0.30`**.
+     - Scores are cached in `pairCache` (`${lost.id}:${found.id}:${lostDigest}:${foundDigest}`) and never requested on `GET` page views. If Gemini fails or no key is set, matching falls back to the baseline colour/text/location/time score and labels it as fallback.
+     - **Privacy rule:** Gemini-written `reasons` are never shown to claimants (to avoid leaking details from the finder's photo); claimants see only fixed generic labels generated by our code.
+   - **Acceptance threshold:** Candidate pairs with `score >= 0.5` (`THRESHOLD`) are returned (top 5, highest score first).
 
-- `crypto.scrypt` password hashing with per-user 16-byte salts.
-- Random session tokens in `HttpOnly`, `SameSite=Strict` cookies (`Secure` when `NODE_ENV=production`) with 24h expiry.
-- Double-submit `X-CSRF-Token` validation and `Origin`/`Host` checks on state-changing routes.
-- Dedicated login/register rate limiting and generic `"Invalid email or password."` errors.
-- Users only see their own reports; nobody can claim their own found item (`403`).
-- Wrong claim attempts are counted **per found item (3)** and **per user account (5)**.
-- Claimants never see the finder's photo, title, description, or secret answers before verification.
-- Help desk endpoints (`/api/admin/reviews*`) remain protected by `ADMIN_TOKEN`; staff actions require confirmation via `<dialog>`.
-- Readiness health endpoint (`GET /api/health`) and `Dockerfile` `HEALTHCHECK` expose non-sensitive status only.
-- Strict `Content-Security-Policy`, magic-byte image validation, browser EXIF stripping, request size limits, and zero `innerHTML`.
+3. **Verification agent (`src/agents/verification.js` & `src/text.js`):**
+   - **Deliberately rule-based (no AI):** Claimants' answers are never passed to a language model, preventing prompt injection.
+   - Finder challenge answers are canonicalised via `answerTokens` (number words `zero`–`twenty` ↔ `0`–`20` and simple English plurals like `keys` → `key`, `boxes` → `box`, `stories` → `story`) and stored strictly as per-challenge salted HMAC-SHA256 digests (`sealChallenges`).
+   - Every challenge must pass `hits > 0 && hits / secret.size >= 0.6 && hits / given.length > 0.5` (`checkAnswers`), blocking word-stuffing attacks.
 
-## Run
+4. **Coordinator & Recovery (`src/service.js` & `src/auth.js`):**
+   - **Accounts & security:** `crypto.scrypt` password hashes with per-user 16-byte salts, random session tokens in `HttpOnly; SameSite=Strict` cookies (`Secure` when `NODE_ENV=production`) with 24h expiry, `X-CSRF-Token` + `Origin`/`Host` validation, IP + email login rate limiting, and generic login errors.
+   - **Abuse & escalation limits:** Users cannot claim their own found item (`403`). Wrong verification answers increment counters on both the found item (`MAX_CLAIM_FAILURES = 3` → escalates to `'review'`) and the claimant account (`MAX_USER_CLAIM_FAILURES = 5` → `429`). Wrong handover codes escalate after `MAX_CODE_FAILURES = 5`.
+   - **Recovery:** Verified matches issue a random 6-digit handover code (`newCode`); entering it on the finder's dashboard moves both reports to `'returned'` and prunes `pairCache` entries.
 
-Needs Node 22 or newer. There are no npm dependencies to install.
+## How the solution works
+
+### Step-by-step flow
+1. **Register / Sign in:** Both finders and owners authenticate via `POST /api/auth/register` or `POST /api/auth/login` (`#auth`).
+2. **Report found / lost:** Users complete the step-by-step wizard (`#report`): Category/Title/Description → Campus Zone/Date-Time → Optional Photo (EXIF/GPS stripped in-browser via `<canvas>`, 64-bin colour signature computed, image bytes validated by magic bytes and stored outside `public/` under `DATA_DIR/photos/`) → Ownership Questions (`found` only).
+3. **Autonomous matching & alert:** On `POST /api/items`, Intake + Matching run immediately, notify the owner (`notifications` + `#dialog-match`), and log each agent step in `trail`. The **My reports** dashboard (`#mine`) polls every 5 seconds while visible (without overwriting active form input) and displays a 5-stage progress stepper (`Reported → Analysed → Matched → Verified → Returned`), summary counts, and status filters.
+4. **Ownership verification:** The claimant answers the finder's questions without seeing the finder's title, description, or photo. On failure, `#dialog-claim-failed` shows remaining attempts; on success, `#dialog-handover` displays the 6-digit code with a clipboard copy button.
+5. **Handover & Help Desk:** The finder enters the 6-digit code on their dashboard to complete recovery (`#dialog-returned`). Escalated claims appear under **Help desk** (`#desk`, protected by `ADMIN_TOKEN`).
+
+### Setup & Run
+Requires **Node.js >= 22** (no `npm install` needed; zero dependencies).
 
 ```bash
-npm start      # http://localhost:8080
-npm test       # unit, API, Gemini, and UI/a11y tests with coverage
+cp .env.example .env   # optional: set GEMINI_API_KEY, ADMIN_TOKEN, DATA_DIR
+npm start              # starts HTTP server on http://localhost:8080
 ```
 
-Configure optional variables via `.env` (see `.env.example`):
-
+Environment variables (`src/env.js` loads `.env` if present):
 - `PORT` (default `8080`)
-- `DATA_DIR` (default `data`)
-- `DATA_FILE` (default `data/data.json`)
+- `DATA_DIR` (default `data`) / `DATA_FILE` (default `data/data.json`)
 - `GEMINI_API_KEY` / `GEMINI_MODEL` (default `gemini-flash-latest`)
-- `ADMIN_TOKEN` (16+ characters)
-- `NODE_ENV=production` (enables `Secure` cookies) and `TRUST_PROXY=1`
+- `ADMIN_TOKEN` (optional; >= 16 characters to enable `/api/admin/reviews*`)
+- `NODE_ENV=production` (`Secure` cookies), `TRUST_PROXY=1`
 
-## Two-minute demo
-
-1. **Create finder account:** Register in **Sign in / Create account**, open **I found something**, report a Bag (`"Black backpack"`, Library, optional photo preview, secret question answer `"blue dolphin"`), and sign out.
-2. **Create owner account:** Register a second account, open **I lost something**, and report a matching item (or matching photo).
-3. **My reports:** View the match card (and AI/fallback badge), open the agent timeline and 5-stage recovery stepper, try a wrong answer (dialog feedback) and then `"a blue dolphin"`, and copy the 6-digit handover code from the dialog.
-4. **Handover:** Sign back into the finder account and enter the 6-digit code. Both reports show **Returned**.
-
-## Accessibility (WCAG 2.2 AA)
-
-Semantic landmarks, skip link, labelled controls, step-by-step report wizard with `<img id="photo-preview">` preview, native `<dialog>` pop-ups with focus restoration on close, `aria-live` status and error announcements, 44px touch targets, light/dark themes, and `prefers-reduced-motion: reduce` support.
-
-## Deploy (Cloud Run)
-
+### Tests
 ```bash
-gcloud run deploy findback --source . --allow-unauthenticated --max-instances 1 \
-  --set-env-vars ADMIN_TOKEN=<random>,GEMINI_API_KEY=<key>
+npm test               # runs node --test --experimental-test-coverage
 ```
 
-## Known limits
+Verified locally:
+- **58 / 58** tests pass across `test/agents.test.js`, `test/api.test.js`, `test/gemini.test.js`, and `test/ui.test.js` (with mocked Gemini `fetchImpl` responses and simulated upstream outages).
+- External Playwright + `@axe-core/playwright` QA suite (`4 / 4` passing) verified login POM, `HttpOnly`/`SameSite=Strict` cookies, 320px–1920px viewports, `<img id="photo-preview">` upload, `<dialog>` focus trap/`Escape` restoration, `prefers-reduced-motion`, and 0 WCAG 2.1 AA violations in light and dark themes.
+- **Not verified:** Live calls to `generativelanguage.googleapis.com` (`GEMINI_API_KEY` was not set) and `Docker` container build/run (`Docker` daemon was not running).
 
-- Data is stored as JSON + local files in `DATA_DIR` for single-instance deployment; use an external database and object storage for multi-instance production.
-- Notifications use in-app polling and native dialogs (no email or SMS).
-- Anyone with an email address can register; a production campus deployment should integrate campus SSO.
+## Assumptions made
+
+- Single-instance Node.js process with atomic local JSON persistence (`data/data.json`) and local disk photo storage (`DATA_DIR/photos/`), up to `MAX_ITEMS = 5000`; multi-instance production deployment would require a shared database and object store.
+- Campus locations are mapped to the 8 predefined zones and coordinates in `src/locations.js`.
+- Lost items are assumed to be found between 2 hours before (`CLOCK_SLACK`) and 30 days after (`MAX_AGE`) the reported loss time, and reports must be within the last 90 days.
+- Notifications are in-app (dashboard list, dialogs, and 5-second active-tab polling); email and SMS delivery are not implemented.
+- Email-based self-registration is open without institute SSO verification.

@@ -334,8 +334,32 @@ test('photos are stored server-side outside public/, magic-byte validated, top-5
   assert.equal(pairCalls, 5);
   assert.equal(viewed.matches.length, 5);
   assert.equal(viewed.matches[0].matchSource, 'ai');
+  assert.ok(!viewed.matches[0].reasons.includes('Matching front pocket'));
   assert.equal((await ownerApi(`/data/photos/${viewed.matches[0].itemId}.jpg`)).status, 404);
   assert.ok(existsSync(join(photoDir, `${lost.id}.jpg`)));
+});
+
+test('claimant API never leaks Gemini-written match reasons from finder photo', async (t) => {
+  const sig = new Array(64).fill(0);
+  sig[0] = 1;
+  const env = await start(t, {
+    photoStore: createPhotoStore(),
+    pairMatcher: async () => ({
+      score: 0.96,
+      reasons: ['ID says Rahul 4412', 'Secret blue dolphin sticker'],
+    }),
+  });
+  const { api: finderApi } = await env.registerUser();
+  const { api: ownerApi } = await env.registerUser();
+  await finderApi('/api/items', {
+    body: report('found', { imageSignature: sig, image: { mime: 'image/jpeg', data: JPEG_B64 } }),
+  });
+  const lost = (await ownerApi('/api/items', {
+    body: report('lost', { imageSignature: sig, image: { mime: 'image/jpeg', data: JPEG_B64 } }),
+  })).body;
+  const seen = (await view(ownerApi, lost)).text;
+  assert.doesNotMatch(seen, /Rahul|4412|dolphin|sticker/i);
+  assert.match(seen, /AI photo comparison looks similar/);
 });
 
 test('when Gemini pairMatcher fails, matching falls back to colour signature and marks fallback', async (t) => {

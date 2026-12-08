@@ -83,7 +83,7 @@ export function createService({ store, vision = null, photoStore = createPhotoSt
       if (!foundPhoto) continue;
       try {
         const result = await pairMatcher(lostPhoto, foundPhoto);
-        pairCache.set(key, result);
+        pairCache.set(key, { score: result.score });
       } catch (error) {
         batchState.geminiDown = true;
         console.warn(`Visual pair matching skipped (${error.message}); using fallback matching.`);

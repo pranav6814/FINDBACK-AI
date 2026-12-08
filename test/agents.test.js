@@ -72,7 +72,20 @@ test('visual pair score carries most weight when both photos exist even with dif
   const withVisual = scoreMatch(lost, found, { score: 0.92, reasons: ['Matching logo stitch'] });
   assert.ok(withVisual.score >= 0.7, String(withVisual.score));
   assert.equal(withVisual.matchSource, 'ai');
-  assert.ok(withVisual.reasons.includes('Matching logo stitch'));
+  assert.ok(!withVisual.reasons.includes('Matching logo stitch'));
+  assert.ok(withVisual.reasons.some((r) => /photo comparison/i.test(r)));
+});
+
+test('Gemini-written match reasons never reach claimants even with a leaking model output', () => {
+  const lost = item({ tokens: ['bag'] });
+  const found = item({ tokens: ['bag'], occurredAt: T + HOUR });
+  const scored = scoreMatch(lost, found, {
+    score: 0.95,
+    reasons: ['Name tag reads Alice 9981', 'Yellow Pikachu keychain inside pocket'],
+  });
+  const joined = scored.reasons.join(' ');
+  assert.doesNotMatch(joined, /Alice|9981|Pikachu|pocket/i);
+  assert.ok(scored.reasons.includes('AI photo comparison looks similar'));
 });
 
 test('both photos without AI visual match clearly report fallback mode', () => {
