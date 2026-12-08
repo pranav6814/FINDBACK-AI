@@ -438,3 +438,58 @@ dialog::backdrop {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* ---------- Extra polish ---------- */
+:root {
+  scrollbar-color: var(--accent) transparent;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+section {
+  scroll-margin-top: 20px;
+}
+
+/* Scroll progress bar (Chrome and Edge; other browsers just ignore it) */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 4px;
+  z-index: 100;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+  animation: progress linear both;
+  animation-timeline: scroll(root);
+}
+
+@keyframes progress {
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* Cards fade up as they scroll into view */
+@supports (animation-timeline: view()) {
+  .card,
+  article,
+  .stat-card {
+    animation: reveal linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 40%;
+  }
+}
+
+@keyframes reveal {
+  from {
+    opacity: 0;
+    transform: translateY(26px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
